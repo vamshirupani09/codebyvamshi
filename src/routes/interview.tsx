@@ -135,7 +135,7 @@ function Interview() {
       .from("interview_sessions")
       .select("id,interview_type,role_target,company,difficulty,status,overall_score,created_at,report,transcript")
       .order("created_at", { ascending: false })
-      .limit(10);
+      .limit(20);
     if (data) setHistory(data as SessionRow[]);
   };
 
@@ -191,6 +191,7 @@ function Interview() {
       const sid = data.id as string;
       setSessionId(sid);
       await nextQuestion([], sid);
+      void loadHistory();
       toast.success("Interview started — good luck!");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not start interview");
@@ -257,6 +258,14 @@ function Interview() {
     setSessionId(null);
     setTurns([]);
     setReport(null);
+    setAnswer("");
+  };
+
+  const openSession = (h: SessionRow) => {
+    const isInProgress = h.status !== "completed";
+    setSessionId(isInProgress ? h.id : null);
+    setTurns(h.transcript ?? []);
+    setReport(h.report ?? null);
     setAnswer("");
   };
 
@@ -407,24 +416,42 @@ function Interview() {
           <p className="text-sm text-muted-foreground">No interviews yet.</p>
         ) : (
           <div className="space-y-2">
-            {history.map((h) => (
-              <button
-                key={h.id}
-                onClick={() => {
-                  setSessionId(null);
-                  setTurns(h.transcript ?? []);
-                  setReport(h.report ?? null);
-                }}
-                className="w-full text-left flex flex-wrap items-center gap-2 rounded-lg border p-3 hover:bg-muted/50 transition"
-              >
-                <Badge variant="secondary">{h.interview_type}</Badge>
-                <span className="text-sm">{h.role_target ?? "Role"}{h.company ? ` · ${h.company}` : ""}</span>
-                <span className="text-xs text-muted-foreground">{new Date(h.created_at).toLocaleDateString()}</span>
-                <span className="ml-auto text-sm font-medium">
-                  {h.overall_score != null ? `${h.overall_score}/100` : h.status}
-                </span>
-              </button>
-            ))}
+            {history.map((h) => {
+              const transcript = h.transcript ?? [];
+              const answers = transcript.filter((t) => t.answer).length;
+              const isInProgress = h.status !== "completed";
+              return (
+                <button
+                  key={h.id}
+                  onClick={() => openSession(h)}
+                  className="w-full text-left rounded-lg border p-3 hover:bg-muted/50 transition space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="secondary">{h.interview_type}</Badge>
+                    <Badge variant={isInProgress ? "outline" : "default"}>
+                      {isInProgress ? "In progress" : "Completed"}
+                    </Badge>
+                    <span className="text-sm">{h.role_target ?? "Role"}{h.company ? ` · ${h.company}` : ""}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(h.created_at).toLocaleDateString()} · {h.difficulty}
+                    </span>
+                    <span className="ml-auto text-sm font-medium">
+                      {h.overall_score != null
+                        ? `${h.overall_score}/100`
+                        : isInProgress
+                          ? `${answers}/${TOTAL_QUESTIONS} answered`
+                          : h.status}
+                    </span>
+                  </div>
+                  {h.report?.verdict && (
+                    <p className="text-xs text-muted-foreground line-clamp-1">{h.report.verdict}</p>
+                  )}
+                  <p className="text-xs text-primary">
+                    {isInProgress ? "Click to continue this interview" : "Click to view the full report"}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         )}
       </Card>
