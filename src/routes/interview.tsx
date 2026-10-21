@@ -135,7 +135,7 @@ function Interview() {
       .from("interview_sessions")
       .select("id,interview_type,role_target,company,difficulty,status,overall_score,created_at,report,transcript")
       .order("created_at", { ascending: false })
-      .limit(10);
+      .limit(20);
     if (data) setHistory(data as SessionRow[]);
   };
 
@@ -191,6 +191,7 @@ function Interview() {
       const sid = data.id as string;
       setSessionId(sid);
       await nextQuestion([], sid);
+      void loadHistory();
       toast.success("Interview started — good luck!");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not start interview");
@@ -257,6 +258,14 @@ function Interview() {
     setSessionId(null);
     setTurns([]);
     setReport(null);
+    setAnswer("");
+  };
+
+  const openSession = (h: SessionRow) => {
+    const isInProgress = h.status !== "completed";
+    setSessionId(isInProgress ? h.id : null);
+    setTurns(h.transcript ?? []);
+    setReport(h.report ?? null);
     setAnswer("");
   };
 
