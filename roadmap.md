@@ -9,3 +9,4 @@
 - [x] Shorten runner timeouts, cache identical runs briefly per user, and show live execution progress
 - [x] Verify wrong-code and timeout messages and live progress in the preview
 - [x] Verify retry control recovers after a temporary runner connection failure
+- [x] Save every interview session with its rating and make reports browsable/resumable in history
