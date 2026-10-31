@@ -18,6 +18,14 @@ type Judge0Response = {
   memory: number | null;
 };
 
+type GodboltResponse = {
+  code: number;
+  didExecute: boolean;
+  stdout?: { text?: string | null }[];
+  stderr?: { text?: string | null }[];
+  buildResult?: { code: number; stderr?: { text?: string | null }[] };
+};
+
 type RunCodeResult = {
   ok: boolean;
   stdout: string;
@@ -31,12 +39,42 @@ type RunCodeResult = {
   error?: string;
 };
 
-const PROVIDER_TIMEOUT_MS = 8_000;
-const TOTAL_RUN_TIMEOUT_MS = 12_000;
+const PROVIDER_TIMEOUT_MS = 6_000;
+const TOTAL_RUN_TIMEOUT_MS = 15_000;
 const RUN_CACHE_TTL_MS = 15_000;
 const RUN_CACHE_MAX_ENTRIES = 100;
+const COMPILER_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
 
 const runCache = new Map<string, { expiresAt: number; result: RunCodeResult }>();
+
+/**
+ * Cluster of independent code runners. Each pass tries them in order and a
+ * failed pass rotates the order, so a retry never re-does the same dead
+ * provider first. RapidAPI Judge0 joins the cluster automatically when its
+ * key is configured; Compiler Explorer needs no key and covers 8 of the 9
+ * languages (TypeScript stays on the Judge0 runners).
+ */
+type Provider = {
+  name: string;
+  kind: "judge0" | "godbolt";
+  url: string;
+  headers: Record<string, string>;
+  timeoutMs: number;
+};
+
+// Judge0 language id -> Compiler Explorer language + compiler-name pattern.
+const GODBOLT_LANGS: Record<number, { lang: string; namePattern: RegExp; fallback: string }> = {
+  71: { lang: "python", namePattern: /^Python \d/, fallback: "python314" },
+  63: { lang: "javascript", namePattern: /^v8/, fallback: "v8trunk" },
+  62: { lang: "java", namePattern: /^jdk \d/, fallback: "java2700" },
+  54: { lang: "c++", namePattern: /^x86-64 gcc \d/, fallback: "g162" },
+  50: { lang: "c", namePattern: /^x86-64 gcc \d/, fallback: "cg162" },
+  60: { lang: "go", namePattern: /^x86-64 gc \d/, fallback: "gl1260" },
+  73: { lang: "rust", namePattern: /^rustc \d/, fallback: "r1990" },
+  78: { lang: "kotlin", namePattern: /^kotlinc \d/, fallback: "kotlinc2220" },
+};
+
+const compilerCache = new Map<number, { id: string; expiresAt: number }>();
 
 const b64 = (s: string) => Buffer.from(s, "utf-8").toString("base64");
 const unb64 = (s: string | null | undefined) =>
@@ -67,11 +105,149 @@ const formatJudge0 = (j: Judge0Response): RunCodeResult => ({
   memory: j.memory ? `${(j.memory / 1024).toFixed(1)} MB` : "",
 });
 
-type Provider = {
-  name: string;
-  url: string;
-  headers: Record<string, string>;
-};
+const joinTexts = (chunks: { text?: string | null }[] | undefined) =>
+  (chunks ?? []).map((c) => c?.text ?? "").join("\n");
+
+async function resolveGodboltCompiler(
+  languageId: number,
+  cfg: { lang: string; namePattern: RegExp; fallback: string },
+  timeoutMs: number,
+): Promise<string | null> {
+  const now = Date.now();
+  const cached = compilerCache.get(languageId);
+  if (cached && cached.expiresAt > now) return cached.id;
+
+  let ctrl: AbortController | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    ctrl = new AbortController();
+    timer = setTimeout(() => ctrl?.abort(), timeoutMs);
+    const res = await fetch(`https://godbolt.org/api/compilers/${cfg.lang}`, {
+      headers: { Accept: "application/json" },
+      signal: ctrl.signal,
+    });
+    if (res.ok) {
+      const list = (await res.json()) as { id: string; name: string }[];
+      const exclude = ["trunk", "nightly", "beta", "fuzzer", "static-analysis", "trivial-reloc", "contracts"];
+      let best: { id: string; ver: number[] } | null = null;
+      for (const e of list) {
+        if (!e?.id || !e?.name) continue;
+        if (!cfg.namePattern.test(e.name)) continue;
+        if (exclude.some((x) => e.name.includes(x))) continue;
+        const m = e.name.slice(e.name.search(cfg.namePattern)).match(/([\d.]+)/);
+        if (!m) continue;
+        const ver = m[1].replace(/\.$/, "").split(".").map(Number).filter((n) => !Number.isNaN(n));
+        if (!best || ver > best.ver) best = { id: e.id, ver };
+      }
+      const picked = best?.id ?? cfg.fallback;
+      compilerCache.set(languageId, { id: picked, expiresAt: now + COMPILER_CACHE_TTL_MS });
+      return picked;
+    }
+  } catch {
+    // fall through to the hardcoded fallback
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  compilerCache.set(languageId, { id: cfg.fallback, expiresAt: now + COMPILER_CACHE_TTL_MS });
+  return cfg.fallback;
+}
+
+/**
+ * Compiler Explorer (godbolt.org) runner. Free, no key, executes 8 languages.
+ */
+async function tryGodbolt(
+  p: Provider,
+  body: { language_id: number; source_code: string; stdin: string },
+  timeoutMs: number,
+): Promise<RunCodeResult | { retry: true; reason: string }> {
+  const cfg = GODBOLT_LANGS[body.language_id];
+  if (!cfg) return { retry: true, reason: `${p.name} does not support this language` };
+
+  let timedOut = false;
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  try {
+    const compilerId = await resolveGodboltCompiler(body.language_id, cfg, timeoutMs * 0.5);
+
+    let source = body.source_code;
+    // CE saves the source as example.java, so a public class must drop its modifier.
+    if (cfg.lang === "java") source = source.replace(/\bpublic\s+(class\s+)/, "class ");
+
+    const res = await fetch(`${p.url}/compiler/${compilerId}/compile`, {
+      method: "POST",
+      headers: { ...p.headers, "content-type": "application/json" },
+      body: JSON.stringify({
+        source,
+        options: {
+          userArguments: "",
+          executeParameters: { args: [], stdin: body.stdin },
+          filters: ["execute"],
+          compilerOptions: { executorRequest: true, skipAssemble: true },
+          libraries: [],
+        },
+        lang: cfg.lang,
+        allowStoreCodeDebug: true,
+      }),
+      headers_rev: undefined,
+      signal: ctrl.signal,
+    } as RequestInit);
+
+    if (!res.ok) {
+      if (res.status === 429 || res.status >= 500) {
+        return { retry: true, reason: `${p.name} ${res.status}` };
+      }
+      const text = await res.text().catch(() => "");
+      return runnerError(`Runner error ${res.status}: ${text.slice(0, 200)}`);
+    }
+
+    const j = (await res.json()) as GodboltResponse;
+    if (j.buildResult && j.buildResult.code !== 0) {
+      return {
+        ok: true,
+        stdout: "",
+        stderr: "",
+        compile_output: joinTexts(j.buildResult.stderr),
+        message: "",
+        status: "Compilation error",
+        statusId: 6,
+        time: "",
+        memory: "",
+      };
+    }
+    if (!j.didExecute || j.code !== 0) {
+      const err = joinTexts(j.stderr);
+      return {
+        ok: true,
+        stdout: "",
+        stderr: err + (err ? "\n" : "") + `Exit code: ${j.code}`,
+        compile_output: "",
+        message: "",
+        status: "Runtime error",
+        statusId: 7,
+        time: "",
+        memory: "",
+      };
+    }
+    return {
+      ok: true,
+      stdout: joinTexts(j.stdout),
+      stderr: "",
+      compile_output: "",
+      message: "",
+      status: "Accepted",
+      statusId: 3,
+      time: "",
+      memory: "",
+    };
+  } catch {
+    return { retry: true, reason: timedOut ? `${p.name} timed out` : `${p.name} unreachable or returned a bad response` };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 /**
  * Try a Judge0-compatible provider. Returns:
@@ -116,7 +292,10 @@ async function tryProvider(
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+void sleep;
 
+// Failed passes rotate the cluster order so a retry leads with a different runner.
+let clusterOffset = 0;
 
 export const runCode = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -146,25 +325,39 @@ export const runCode = createServerFn({ method: "POST" })
     const key = process.env.RAPIDAPI_JUDGE0_KEY;
 
     const providers: Provider[] = [];
-    // 1) Preferred: RapidAPI Judge0 CE (when a key is configured)
+    // 1) RapidAPI Judge0 CE (when a key is configured)
     if (key) {
       providers.push({
         name: "rapidapi",
+        kind: "judge0",
         url: "https://judge0-ce.p.rapidapi.com/submissions?base64_encoded=true&wait=true&fields=*",
         headers: {
           "x-rapidapi-key": key,
           "x-rapidapi-host": "judge0-ce.p.rapidapi.com",
         },
+        timeoutMs: PROVIDER_TIMEOUT_MS,
       });
     }
-    // 2) Fallback: public Judge0 CE instance (no key required, best-effort)
+    // 2) Public Judge0 CE instance (no key required)
     providers.push({
       name: "ce.judge0",
+      kind: "judge0",
       url: "https://ce.judge0.com/submissions?base64_encoded=true&wait=true&fields=*",
       headers: {},
+      timeoutMs: PROVIDER_TIMEOUT_MS,
     });
+    // 3) Compiler Explorer (no key required, 8 of 9 languages)
+    if (GODBOLT_LANGS[data.language_id]) {
+      providers.push({
+        name: "compiler-explorer",
+        kind: "godbolt",
+        url: "https://godbolt.org/api",
+        headers: { Accept: "application/json" },
+        timeoutMs: Number.MAX_SAFE_INTEGER, // gets whatever time is left in the budget
+      });
+    }
 
-    const body = {
+    const judge0Body = {
       language_id: data.language_id,
       source_code: b64(data.source_code),
       stdin: b64(data.stdin),
@@ -172,13 +365,20 @@ export const runCode = createServerFn({ method: "POST" })
 
     const reasons: string[] = [];
     const runStartedAt = Date.now();
-    for (const p of providers) {
+    const ordered =
+      providers.length > 1
+        ? Array.from({ length: providers.length }, (_, i) => providers[(i + clusterOffset) % providers.length])
+        : providers;
+
+    for (const p of ordered) {
       const remainingMs = TOTAL_RUN_TIMEOUT_MS - (Date.now() - runStartedAt);
       if (remainingMs <= 0) {
         reasons.push(`${p.name} skipped (time budget exhausted)`);
         break;
       }
-      const r = await tryProvider(p, body, Math.min(PROVIDER_TIMEOUT_MS, remainingMs));
+      const r = p.kind === "judge0"
+        ? await tryProvider(p, judge0Body, Math.min(p.timeoutMs, remainingMs))
+        : await tryGodbolt(p, data, remainingMs);
       if ("retry" in r) {
         reasons.push(r.reason);
         continue;
@@ -192,6 +392,8 @@ export const runCode = createServerFn({ method: "POST" })
       }
       return r;
     }
+
+    if (providers.length > 1) clusterOffset = (clusterOffset + 1) % providers.length;
 
     if (reasons.length > 0 && reasons.every((reason) => /timed out|time budget exhausted/i.test(reason))) {
       return {
