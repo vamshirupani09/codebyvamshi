@@ -2,7 +2,6 @@ import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   fetchGithubProfile,
-  fetchGithubRepos,
   fetchRepoDetail,
   type GithubProfile,
   type GithubRepo,
@@ -15,11 +14,6 @@ export const getGithubProfile = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: { username: string }) => ({ username: String(d.username ?? "").trim() }))
   .handler(async ({ data }) => fetchGithubProfile(data.username));
-
-export const getGithubRepos = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d: { username: string }) => ({ username: String(d.username ?? "").trim() }))
-  .handler(async ({ data }) => fetchGithubRepos(data.username));
 
 export const getRepoDetail = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])

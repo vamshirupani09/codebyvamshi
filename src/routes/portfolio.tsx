@@ -26,7 +26,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { askAgentJson } from "@/lib/ai-client";
 import { awardActivity } from "@/lib/gamification";
-import { getGithubRepos } from "@/lib/github.functions";
+import { fetchGithubRepos } from "@/lib/github.client";
 import {
   TEMPLATES,
   buildPortfolioDocument,
@@ -101,7 +101,6 @@ function storageKey(uid: string) {
 
 function PortfolioPage() {
   const { user } = useAuth();
-  const fetchRepos = getGithubRepos;
 
   const [loading, setLoading] = useState(true);
   const [connection, setConnection] = useState<Connection | null>(null);
@@ -154,7 +153,7 @@ function PortfolioPage() {
 
       if (conn?.username) {
         try {
-          const list = await fetchRepos({ data: { username: conn.username } });
+          const list = await fetchGithubRepos(conn.username);
           if (!alive) return;
           setRepos(
             list
@@ -181,7 +180,7 @@ function PortfolioPage() {
     return () => {
       alive = false;
     };
-  }, [user, fetchRepos]);
+  }, [user]);
 
   const meta = useMemo(
     () => ({

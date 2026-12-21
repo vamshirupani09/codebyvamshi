@@ -98,15 +98,6 @@ function mapRepo(r: Record<string, unknown>): GithubRepo {
   };
 }
 
-export async function fetchGithubRepos(username: string): Promise<GithubRepo[]> {
-  if (!USERNAME_RE.test(username)) throw new Error("Enter a valid GitHub username.");
-  const list = await gh<Array<Record<string, unknown>>>(
-    `/users/${username}/repos?per_page=100&sort=updated`,
-  );
-  if (!list) throw new Error("Could not load repositories (user not found or GitHub rate limit).");
-  return list.map(mapRepo);
-}
-
 export async function fetchRepoDetail(owner: string, repo: string): Promise<RepoDetail> {
   if (!USERNAME_RE.test(owner) || !REPO_RE.test(repo)) throw new Error("Invalid repository.");
 

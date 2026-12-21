@@ -33,7 +33,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { askAgentJson } from "@/lib/ai-client";
 import { awardActivity } from "@/lib/gamification";
-import { getGithubProfile, getGithubRepos, getRepoDetail, type GithubRepo } from "@/lib/github.functions";
+import { getGithubProfile, getRepoDetail, type GithubRepo } from "@/lib/github.functions";
+import { fetchGithubRepos } from "@/lib/github.client";
 import { buildPortfolioHtml, buildPortfolioMarkdown } from "@/lib/portfolio-export";
 
 export const Route = createFileRoute("/github")({
@@ -131,7 +132,6 @@ function ScoreRing({ score }: { score: number }) {
 function GithubPage() {
   const { user } = useAuth();
   const fetchProfile = useServerFn(getGithubProfile);
-  const fetchRepos = useServerFn(getGithubRepos);
   const fetchDetail = useServerFn(getRepoDetail);
 
   const [conn, setConn] = useState<Connection | null>(null);
@@ -151,7 +151,7 @@ function GithubPage() {
     async (username: string) => {
       setLoadingRepos(true);
       try {
-        const list = await fetchRepos({ data: { username } });
+        const list = await fetchGithubRepos(username);
         setRepos(list);
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Could not load repositories");
@@ -159,7 +159,7 @@ function GithubPage() {
         setLoadingRepos(false);
       }
     },
-    [fetchRepos],
+    [],
   );
 
   useEffect(() => {
