@@ -32,7 +32,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { askAgentJson } from "@/lib/ai-client";
 import { awardActivity } from "@/lib/gamification";
-import { fetchGithubProfile, fetchGithubRepos } from "@/lib/github.client";
+import { fetchGithubProfile, fetchGithubRepos, fetchRepoDetail } from "@/lib/github.client";
 import type { GithubRepo } from "@/lib/github.types";
 import { buildPortfolioHtml, buildPortfolioMarkdown } from "@/lib/portfolio-export";
 
@@ -245,10 +245,35 @@ function GithubPage() {
     setReview(null);
     setReviewedRepo(repo.full_name);
     try {
+      const [owner, name] = repo.full_name.split("/");
+      const detail = await fetchRepoDetail(owner ?? "", name ?? "");
+      const context = JSON.stringify({
+        repo: {
+          full_name: detail.repo.full_name,
+          description: detail.repo.description,
+          primary_language: detail.repo.language,
+          stars: detail.repo.stargazers_count,
+          forks: detail.repo.forks_count,
+          open_issues: detail.repo.open_issues_count,
+          topics: detail.repo.topics,
+          license: detail.repo.license,
+          archived: detail.repo.archived,
+          is_fork: detail.repo.fork,
+          size_kb: detail.repo.size,
+          created_at: detail.repo.created_at,
+          last_push: detail.repo.pushed_at,
+        },
+        languages: detail.languages,
+        root_files: detail.files,
+        recent_commits_sampled: detail.recentCommits,
+        has_readme: detail.hasReadme,
+        readme: detail.readme,
+      }, null, 1).slice(0, 14000);
+
       const res = await askAgentJson<RepoReview>(
         "repo_review",
         `Review the GitHub repository ${repo.full_name} for a student building a placement portfolio.`,
-        undefined,
+        context,
         { repoFullName: repo.full_name },
       );
       setReview(res);
