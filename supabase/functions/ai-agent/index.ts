@@ -1,5 +1,6 @@
 // Multi-agent AI assistant using Lovable AI Gateway
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { applyInterviewAnswer, clampScore, formatInterviewTranscript, parseRepoFullName } from "./validation.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -54,10 +55,80 @@ Deno.serve(async (req) => {
     const { agent, prompt, context } = body;
     const wantsJson = body.json === true;
     const sys = AGENT_PROMPTS[agent] ?? AGENT_PROMPTS.coder;
+    let effectivePrompt = typeof prompt === "string" ? prompt : "";
+    let effectiveContext = typeof context === "string" ? context : "";
+    let interviewSessionId: string | null = null;
+    let repoFullName: string | null = null;
+
+    if (agent === "interview_report") {
+      interviewSessionId = typeof body.interview_session_id === "string" ? body.interview_session_id : null;
+      if (!wantsJson || !interviewSessionId || !/^[0-9a-f-]{36}$/i.test(interviewSessionId)) {
+        return json({ error: "A valid in-progress interview is required." }, 400);
+      }
+
+      const { data: session, error: sessionError } = await supabase
+        .from("interview_sessions")
+        .select("interview_type,role_target,company,difficulty,status,transcript")
+        .eq("id", interviewSessionId)
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (sessionError || !session) return json({ error: "Interview not found." }, 404);
+      if (session.status !== "in_progress") return json({ error: "This interview is already complete." }, 409);
+
+      const transcriptTurns = applyInterviewAnswer(
+        Array.isArray(session.transcript) ? session.transcript : [],
+        body.interview_answer,
+      );
+      const transcript = formatInterviewTranscript(transcriptTurns);
+      effectivePrompt = `Interview type: ${session.interview_type}\nTarget role: ${session.role_target || "Software Engineer"}\nCompany: ${session.company || "a strong product company"}\nDifficulty: ${session.difficulty}\nPlanned questions: 6\n\nFull transcript:\n${transcript}`;
+      effectiveContext = "";
+      body.interview_transcript = transcriptTurns;
+    }
+
+    if (agent === "interviewer") {
+      interviewSessionId = typeof body.interview_session_id === "string" ? body.interview_session_id : null;
+      if (!wantsJson || !interviewSessionId || !/^[0-9a-f-]{36}$/i.test(interviewSessionId)) {
+        return json({ error: "An active interview session is required." }, 400);
+      }
+
+      const { data: session, error: sessionError } = await supabase
+        .from("interview_sessions")
+        .select("interview_type,role_target,company,difficulty,status,transcript")
+        .eq("id", interviewSessionId)
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (sessionError || !session) return json({ error: "Interview not found." }, 404);
+      if (session.status !== "in_progress") return json({ error: "This interview is already complete." }, 409);
+
+      const transcriptTurns = applyInterviewAnswer(
+        Array.isArray(session.transcript) ? session.transcript : [],
+        body.interview_answer,
+      );
+      effectivePrompt = `Interview type: ${session.interview_type}\nTarget role: ${session.role_target || "Software Engineer"}\nCompany: ${session.company || "a strong product company"}\nDifficulty: ${session.difficulty}\nPlanned questions: 6\n\nTranscript so far:\n${formatInterviewTranscript(transcriptTurns)}`;
+      effectiveContext = "";
+      body.interview_transcript = transcriptTurns;
+    }
+
+    if (agent === "repo_review") {
+      const selectedRepo = parseRepoFullName(body.repo_full_name);
+      repoFullName = selectedRepo?.fullName ?? null;
+      if (!wantsJson || !selectedRepo || !repoFullName) {
+        return json({ error: "A valid repository review request is required." }, 400);
+      }
+      try {
+        const source = JSON.parse(effectiveContext) as { repo?: { full_name?: unknown } };
+        if (source.repo?.full_name !== repoFullName) {
+          return json({ error: "Repository review details did not match the selected repository." }, 400);
+        }
+      } catch {
+        return json({ error: "Repository review details are invalid." }, 400);
+      }
+      effectivePrompt = `Review the GitHub repository ${repoFullName} for a student building a placement portfolio.`;
+    }
 
     const messages = [
       { role: "system", content: sys },
-      { role: "user", content: context ? `${prompt}\n\n---\n\`\`\`\n${context}\n\`\`\`` : prompt },
+      { role: "user", content: effectiveContext ? `${effectivePrompt}\n\n---\n\`\`\`\n${effectiveContext}\n\`\`\`` : effectivePrompt },
     ];
 
     const apiKey = Deno.env.get("LOVABLE_API_KEY");
@@ -88,7 +159,98 @@ Deno.serve(async (req) => {
       const end = cleaned.lastIndexOf("}");
       const slice = start !== -1 && end !== -1 ? cleaned.slice(start, end + 1) : cleaned;
       try {
-        return json({ result: JSON.parse(slice) });
+        const result = JSON.parse(slice) as Record<string, unknown>;
+        const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+        if (agent === "repo_review" && repoFullName) {
+          const healthScore = clampScore(result["health_score"]);
+          if (healthScore === null) return json({ error: "The review did not include a valid score." }, 502);
+          result["health_score"] = healthScore;
+          if (!serviceRoleKey) {
+            console.error("AI repo review storage is unavailable.");
+            return json({ error: "The review could not be saved. Please try again." }, 503);
+          }
+          const trustedDb = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, {
+            auth: { autoRefreshToken: false, persistSession: false },
+          });
+          const { error: saveError } = await trustedDb.from("github_repo_reviews").insert({
+            user_id: user.id,
+            repo_full_name: repoFullName,
+            repo_url: `https://github.com/${repoFullName}`,
+            health_score: result["health_score"],
+            report: result,
+          });
+          if (saveError) {
+            console.error("AI repo review storage failed:", saveError.message);
+            return json({ error: "The review could not be saved. Please try again." }, 500);
+          }
+        }
+
+        if (agent === "interview_report" && interviewSessionId) {
+          const overallScore = clampScore(result["overall_score"]);
+          if (overallScore === null) return json({ error: "The report did not include a valid score." }, 502);
+          result["overall_score"] = overallScore;
+          if (!serviceRoleKey) {
+            console.error("AI interview report storage is unavailable.");
+            return json({ error: "The interview report could not be saved. Please try again." }, 503);
+          }
+          const trustedDb = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, {
+            auth: { autoRefreshToken: false, persistSession: false },
+          });
+          const { data: saved, error: saveError } = await trustedDb
+            .from("interview_sessions")
+            .update({
+              transcript: body.interview_transcript,
+              report: result,
+              overall_score: overallScore,
+              status: "completed",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", interviewSessionId)
+            .eq("user_id", user.id)
+            .eq("status", "in_progress")
+            .select("id")
+            .maybeSingle();
+          if (saveError || !saved) {
+            console.error("AI interview report storage failed:", saveError?.message ?? "session already completed");
+            return json({ error: "The interview report could not be saved. Please retry from an active interview." }, 409);
+          }
+        }
+
+        if (agent === "interviewer" && interviewSessionId) {
+          const updatedTranscript = Array.isArray(body.interview_transcript) ? [...body.interview_transcript] : [];
+          if (updatedTranscript.length > 0 && result["feedback_on_previous"]) {
+            const lastIndex = updatedTranscript.length - 1;
+            const last = updatedTranscript[lastIndex];
+            if (last && typeof last === "object") {
+              updatedTranscript[lastIndex] = {
+                ...(last as Record<string, unknown>),
+                feedback: result["feedback_on_previous"],
+                score: result["score_for_previous"] ?? null,
+              };
+            }
+          }
+          updatedTranscript.push({ question: result["question"], topic: result["topic"] });
+          if (!serviceRoleKey) {
+            console.error("AI interviewer storage is unavailable.");
+            return json({ error: "The next interview question could not be saved. Please retry." }, 503);
+          }
+          const trustedDb = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, {
+            auth: { autoRefreshToken: false, persistSession: false },
+          });
+          const { error: saveError } = await trustedDb
+            .from("interview_sessions")
+            .update({ transcript: updatedTranscript, updated_at: new Date().toISOString() })
+            .eq("id", interviewSessionId)
+            .eq("user_id", user.id)
+            .eq("status", "in_progress");
+          if (saveError) {
+            console.error("AI interviewer storage failed:", saveError.message);
+            return json({ error: "The next interview question could not be saved. Please retry." }, 500);
+          }
+        }
+
+        return json({ result });
       } catch {
         console.error("Failed to parse model JSON", raw.slice(0, 500));
         return json({ error: "The AI returned an unexpected format. Please retry." }, 502);

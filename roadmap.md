@@ -1,12 +1,9 @@
 ## Current tasks
-- [x] Apply approved responsive, performance, and reliability fixes
-- [x] Redesign compiler mobile layout with editor, input/test cases, and output
-- [x] Add mobile bottom navigation
-- [x] Test login, dashboard, and compiler on phone, tablet, laptop and desktop
-- [x] Add Portfolio to navigation and publish the AI portfolio agent
-- [x] Automatically review each compiler run and submission for bugs, readability, naming, optimization and security
-- [x] Wire compiler failure explanations and retry controls into run results
-- [x] Shorten runner timeouts, cache identical runs briefly per user, and show live execution progress
-- [x] Verify wrong-code and timeout messages and live progress in the preview
-- [x] Verify retry control recovers after a temporary runner connection failure
-- [x] Save every interview session with its rating and make reports browsable/resumable in history
+- [x] Reject unsafe sign-in return targets and remove caller-directed GitHub server lookup endpoints
+- [x] Use live GitHub profile counts and protect repository-review and interview scores/transcripts from direct edits
+- [x] Block direct edits to XP totals and activity history; derive saved badges from the user's own records
+- [ ] Restrict reward grants to actions verified under the agreed completion model
+- [ ] Resolve whether topic and assignment completion should remain self-reported or require verified work
+- [ ] Confirm whether the shared assignment catalog should remain visible to every signed-in learner
+- [ ] Confirm leaderboard privacy and re-open its finding after choosing the visibility model
+- [ ] Re-run checks and update only the selected security findings

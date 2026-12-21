@@ -8,6 +8,7 @@ import { Sparkles, Code2, Bot, Map, CheckCircle2, Eye, EyeOff, Loader2 } from "l
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable/index";
+import { getSafeReturnPath } from "@/lib/safe-return-path";
 import { useAuth } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +19,7 @@ import heroImg from "@/assets/hero-illustration.jpg";
 export const Route = createFileRoute("/")({
   head: () => seoHead({ path: "/", title: "Codex — AI Coding Assistant & DSA Placement Prep", description: "Practice DSA, run code in 9 languages, take AI mock interviews and score your resume — one placement prep platform powered by multi-agent AI.", ogTitle: "Codex — AI Coding Assistant & DSA Placement Prep", ogDescription: "Compiler, DSA roadmap, AI agents, mock interviews and resume scoring in one placement prep platform." }),
   validateSearch: (s: Record<string, unknown>): { next?: string } => {
-    const n = typeof s.next === "string" && s.next.startsWith("/") && !s.next.startsWith("//") ? s.next : undefined;
+    const n = getSafeReturnPath(s["next"]);
     return n ? { next: n } : {};
   },
   component: Landing,
@@ -68,7 +69,7 @@ function Landing() {
   const [showPw, setShowPw] = useState(false);
 
   const { next } = Route.useSearch();
-  const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "";
+  const safeNext = getSafeReturnPath(next) ?? "";
 
   useEffect(() => {
     if (!loading && user) {

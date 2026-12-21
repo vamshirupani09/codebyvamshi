@@ -213,12 +213,14 @@ export const BADGES: BadgeDef[] = [
   },
 ];
 
-/** Persist newly earned badges; returns the keys unlocked in this call. */
-export async function syncBadges(userId: string, ctx: BadgeContext, known: Set<string>) {
-  const newly = BADGES.filter((b) => !known.has(b.key) && b.earned(ctx));
-  if (newly.length === 0) return [];
-  await supabase
-    .from("user_badges" as never)
-    .insert(newly.map((b) => ({ user_id: userId, badge_key: b.key })) as never);
-  return newly;
+/** Ask the database to persist only badges earned from the signed-in user's records. */
+export async function syncBadges(_userId: string, _ctx: BadgeContext, _known: Set<string>) {
+  const { data, error } = await rpc.rpc("sync_my_badges");
+  if (error || !Array.isArray(data)) return [];
+  const newKeys = new Set(
+    (data as Array<{ badge_key?: unknown }>).flatMap((row) =>
+      typeof row.badge_key === "string" ? [row.badge_key] : [],
+    ),
+  );
+  return BADGES.filter((badge) => newKeys.has(badge.key));
 }

@@ -466,6 +466,12 @@ export type Database = {
           xp: number
         }[]
       }
+      sync_my_badges: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          badge_key: string
+        }[]
+      }
     }
     Enums: {
       [_ in never]: never

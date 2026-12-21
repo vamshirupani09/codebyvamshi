@@ -1,7 +1,6 @@
 import { seoHead, SITE_URL } from "@/lib/seo";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import {
   Github,
   Loader2,
@@ -33,8 +32,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { askAgentJson } from "@/lib/ai-client";
 import { awardActivity } from "@/lib/gamification";
-import { getGithubProfile, getRepoDetail, type GithubRepo } from "@/lib/github.functions";
-import { fetchGithubRepos } from "@/lib/github.client";
+import { fetchGithubProfile, fetchGithubRepos } from "@/lib/github.client";
+import type { GithubRepo } from "@/lib/github.types";
 import { buildPortfolioHtml, buildPortfolioMarkdown } from "@/lib/portfolio-export";
 
 export const Route = createFileRoute("/github")({
@@ -80,8 +79,8 @@ interface Connection {
   name: string | null;
   avatar_url: string | null;
   bio: string | null;
-  public_repos: number;
-  followers: number;
+  public_repos: number | null;
+  followers: number | null;
   html_url: string | null;
 }
 
@@ -131,8 +130,6 @@ function ScoreRing({ score }: { score: number }) {
 
 function GithubPage() {
   const { user } = useAuth();
-  const fetchProfile = useServerFn(getGithubProfile);
-  const fetchDetail = useServerFn(getRepoDetail);
 
   const [conn, setConn] = useState<Connection | null>(null);
   const [usernameInput, setUsernameInput] = useState("");
@@ -165,10 +162,32 @@ function GithubPage() {
   useEffect(() => {
     if (!user) return;
     void (async () => {
-      const { data } = await supabase.from("github_connections").select("*").eq("user_id", user.id).maybeSingle();
-      if (data) {
-        setConn(data as unknown as Connection);
-        void loadRepos((data as unknown as Connection).username);
+      const { data } = await supabase.from("github_connections").select("username").eq("user_id", user.id).maybeSingle();
+      if (data?.username) {
+        try {
+          const profile = await fetchGithubProfile(data.username);
+          const liveConnection = {
+            username: profile.login,
+            name: profile.name,
+            avatar_url: profile.avatar_url,
+            bio: profile.bio,
+            public_repos: profile.public_repos,
+            followers: profile.followers,
+            html_url: profile.html_url,
+          };
+          setConn(liveConnection);
+          void loadRepos(profile.login);
+        } catch {
+          setConn({
+            username: data.username,
+            name: null,
+            avatar_url: null,
+            bio: null,
+            public_repos: null,
+            followers: null,
+            html_url: `https://github.com/${data.username}`,
+          });
+        }
       }
       const { data: h } = await supabase
         .from("github_repo_reviews")
@@ -185,9 +204,14 @@ function GithubPage() {
     if (!user) return;
     setConnecting(true);
     try {
-      const profile = await fetchProfile({ data: { username } });
-      const row = {
+      const profile = await fetchGithubProfile(username);
+      const { error } = await supabase.from("github_connections").upsert({
         user_id: user.id,
+        username: profile.login,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "user_id" });
+      if (error) throw new Error(error.message);
+      setConn({
         username: profile.login,
         name: profile.name,
         avatar_url: profile.avatar_url,
@@ -195,11 +219,7 @@ function GithubPage() {
         public_repos: profile.public_repos,
         followers: profile.followers,
         html_url: profile.html_url,
-        updated_at: new Date().toISOString(),
-      };
-      const { error } = await supabase.from("github_connections").upsert(row, { onConflict: "user_id" });
-      if (error) throw new Error(error.message);
-      setConn(row as unknown as Connection);
+      });
       toast.success(`Connected as @${profile.login}`);
       void loadRepos(profile.login);
     } catch (e) {
@@ -225,53 +245,21 @@ function GithubPage() {
     setReview(null);
     setReviewedRepo(repo.full_name);
     try {
-      const [owner, name] = repo.full_name.split("/");
-      const detail = await fetchDetail({ data: { owner: owner ?? "", repo: name ?? "" } });
-      const context = JSON.stringify(
-        {
-          repo: {
-            full_name: detail.repo.full_name,
-            description: detail.repo.description,
-            primary_language: detail.repo.language,
-            stars: detail.repo.stargazers_count,
-            forks: detail.repo.forks_count,
-            open_issues: detail.repo.open_issues_count,
-            topics: detail.repo.topics,
-            license: detail.repo.license,
-            archived: detail.repo.archived,
-            is_fork: detail.repo.fork,
-            size_kb: detail.repo.size,
-            created_at: detail.repo.created_at,
-            last_push: detail.repo.pushed_at,
-          },
-          languages: detail.languages,
-          root_files: detail.files,
-          recent_commits_sampled: detail.recentCommits,
-          has_readme: detail.hasReadme,
-          readme: detail.readme,
-        },
-        null,
-        1,
-      ).slice(0, 14000);
-
       const res = await askAgentJson<RepoReview>(
         "repo_review",
         `Review the GitHub repository ${repo.full_name} for a student building a placement portfolio.`,
-        context,
+        undefined,
+        { repoFullName: repo.full_name },
       );
       setReview(res);
       void awardActivity("ai_query", { label: "repo_review", language: repo.language ?? undefined });
 
       const { data: saved } = await supabase
         .from("github_repo_reviews")
-        .insert({
-          user_id: user.id,
-          repo_full_name: repo.full_name,
-          repo_url: repo.html_url,
-          health_score: Math.round(res.health_score ?? 0),
-          report: res as never,
-        })
         .select("id, repo_full_name, health_score, created_at, report")
+        .eq("repo_full_name", repo.full_name)
+        .order("created_at", { ascending: false })
+        .limit(1)
         .maybeSingle();
       if (saved) setHistory((p) => [saved as never, ...p].slice(0, 10));
     } catch (e) {
@@ -389,8 +377,8 @@ function GithubPage() {
               </a>
               {conn.bio && <p className="text-sm text-muted-foreground mt-1 line-clamp-2">{conn.bio}</p>}
               <div className="flex gap-3 text-xs text-muted-foreground mt-2">
-                <span>{conn.public_repos} repos</span>
-                <span>{conn.followers} followers</span>
+                {conn.public_repos != null && <span>{conn.public_repos} repos</span>}
+                {conn.followers != null && <span>{conn.followers} followers</span>}
               </div>
             </div>
             <div className="flex gap-2">

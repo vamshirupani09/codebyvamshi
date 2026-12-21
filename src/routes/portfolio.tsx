@@ -26,7 +26,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { askAgentJson } from "@/lib/ai-client";
 import { awardActivity } from "@/lib/gamification";
-import { fetchGithubRepos } from "@/lib/github.client";
+import { fetchGithubProfile, fetchGithubRepos } from "@/lib/github.client";
 import {
   TEMPLATES,
   buildPortfolioDocument,
@@ -129,7 +129,7 @@ function PortfolioPage() {
       }
 
       const [{ data: conn }, { data: res }, { data: revs }] = await Promise.all([
-        supabase.from("github_connections").select("username,name,avatar_url,bio,html_url").eq("user_id", user.id).maybeSingle(),
+        supabase.from("github_connections").select("username").eq("user_id", user.id).maybeSingle(),
         supabase
           .from("resume_analyses")
           .select("overall_score,report,resume_text")
@@ -146,14 +146,22 @@ function PortfolioPage() {
       ]);
 
       if (!alive) return;
-      setConnection((conn as Connection) ?? null);
       if (res) setResume({ score: Number(res.overall_score ?? 0), report: (res.report ?? {}) as Record<string, unknown>, text: res.resume_text ?? null });
       setReviews((revs ?? []) as unknown as RepoReviewRow[]);
       setLoading(false);
 
       if (conn?.username) {
         try {
-          const list = await fetchGithubRepos(conn.username);
+          const profile = await fetchGithubProfile(conn.username);
+          if (!alive) return;
+          setConnection({
+            username: profile.login,
+            name: profile.name,
+            avatar_url: profile.avatar_url,
+            bio: profile.bio,
+            html_url: profile.html_url,
+          });
+          const list = await fetchGithubRepos(profile.login);
           if (!alive) return;
           setRepos(
             list
@@ -174,6 +182,8 @@ function PortfolioPage() {
         } catch {
           /* repos are optional */
         }
+      } else {
+        setConnection(null);
       }
     })();
 

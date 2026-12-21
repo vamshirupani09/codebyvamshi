@@ -155,7 +155,9 @@ function Interview() {
   const nextQuestion = async (current: Turn[], sid: string) => {
     const res = await askAgentJson<{ question: string; topic: string; feedback_on_previous: string | null; score_for_previous: number | null }>(
       "interviewer",
-      `${config()}\n\nTranscript so far:\n${transcriptText(current)}`,
+      "",
+      undefined,
+      { interviewSessionId: sid, interviewAnswer: current.at(-1)?.answer ?? null },
     );
     const updated = [...current];
     if (updated.length > 0 && res.feedback_on_previous) {
@@ -164,7 +166,6 @@ function Interview() {
     }
     updated.push({ question: res.question, topic: res.topic });
     setTurns(updated);
-    await db.from("interview_sessions").update({ transcript: updated, updated_at: new Date().toISOString() }).eq("id", sid);
     return updated;
   };
 
@@ -182,8 +183,6 @@ function Interview() {
           role_target: role || null,
           company: company || null,
           difficulty,
-          status: "in_progress",
-          transcript: [],
         })
         .select("id")
         .single();
@@ -222,21 +221,11 @@ function Interview() {
   };
 
   const finish = async (finalTurns: Turn[], sid: string) => {
-    const rep = await askAgentJson<Report>(
-      "interview_report",
-      `${config()}\n\nFull transcript:\n${transcriptText(finalTurns)}`,
-    );
+    const rep = await askAgentJson<Report>("interview_report", "", undefined, {
+      interviewSessionId: sid,
+      interviewAnswer: finalTurns.at(-1)?.answer ?? null,
+    });
     setReport(rep);
-    await db
-      .from("interview_sessions")
-      .update({
-        transcript: finalTurns,
-        report: rep,
-        overall_score: Math.round(rep.overall_score),
-        status: "completed",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", sid);
     void awardActivity("ai_query", { label: `interview_report_${type}` });
     void loadHistory();
     toast.success("Interview complete — report ready");
