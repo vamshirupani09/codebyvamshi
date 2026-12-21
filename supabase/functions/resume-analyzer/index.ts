@@ -62,6 +62,17 @@ Deno.serve(async (req) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return json({ error: "Unauthorized" }, 401);
 
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!serviceRoleKey) {
+      console.error("resume-analyzer: privileged database access is unavailable");
+      return json({ error: "Analysis service unavailable" }, 500);
+    }
+    const trustedDb = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      serviceRoleKey,
+      { auth: { autoRefreshToken: false, persistSession: false } },
+    );
+
     const { resume_text, target_role, file_name } = await req.json();
     if (!resume_text || typeof resume_text !== "string") return json({ error: "resume_text required" }, 400);
     if (resume_text.length < 100) return json({ error: "Resume text too short — is the file readable?" }, 400);
@@ -103,8 +114,9 @@ Deno.serve(async (req) => {
     }
 
     const overall = Math.max(0, Math.min(100, Math.round(Number(report.overall_score) || 0)));
+    report.overall_score = overall;
 
-    const { data: saved, error: insertErr } = await supabase
+    const { data: saved, error: insertErr } = await trustedDb
       .from("resume_analyses")
       .insert({
         user_id: user.id,
